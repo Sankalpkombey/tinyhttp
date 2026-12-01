@@ -1,2 +1,4 @@
 *.md
-*.commandcode/
+!Readme.md
+.commandcode/
+/tinyhttp
