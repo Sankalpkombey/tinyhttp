@@ -50,12 +50,7 @@ func handleConn(conn net.Conn) {
 	for {
 		n, err := conn.Read(buf)
 		if n > 0 {
-			_, werr := conn.Write(buf[:n]) // Echo back the received data
-			if werr != nil {
-				log.Printf("error writing to %s: %v", clientAddr, werr)
-				return
-			}
-			log.Printf("received data from %s: %s", clientAddr, string(buf[:n]))
+			log.Printf("raw data from %s: %q", clientAddr, buf[:n])
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
