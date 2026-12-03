@@ -53,6 +53,6 @@ func handleConn(conn net.Conn) {
 		return
 	}
 
-	log.Printf("parsed request: method=%s path=%s query=%s version=%s headers=%v",
-		req.Method, req.Path, req.Query, req.Version, req.Headers)
+	log.Printf("parsed request: method=%s path=%s query=%s version=%s headers=%v body=%q",
+		req.Method, req.Path, req.Query, req.Version, req.Headers, req.Body)
 }
