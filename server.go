@@ -38,11 +38,17 @@ func handleConn(conn net.Conn) {
 	log.Printf("client connected: %s", clientAddr)
 
 	reader := bufio.NewReaderSize(conn, 8192)
+	rw := &responseWriter{bw: bufio.NewWriter(conn)}
+
 	req, err := parseRequest(reader, conn)
 	if err != nil {
 		var pe *parseError
 		if errors.As(err, &pe) {
 			log.Printf("parse error from %s: status=%d: %s", clientAddr, pe.Status, pe.Message)
+			resp := &Response{Status: pe.Status, Body: []byte(pe.Message + "\n")}
+			if werr := rw.write(req, resp); werr != nil {
+				log.Printf("error writing response to %s: %v", clientAddr, werr)
+			}
 			return
 		}
 		if errors.Is(err, io.EOF) {
@@ -55,4 +61,9 @@ func handleConn(conn net.Conn) {
 
 	log.Printf("parsed request: method=%s path=%s query=%s version=%s headers=%v body=%q",
 		req.Method, req.Path, req.Query, req.Version, req.Headers, req.Body)
+
+	resp := &Response{Status: 200, Body: []byte("Hello from tinyHTTP\n")}
+	if werr := rw.write(req, resp); werr != nil {
+		log.Printf("error writing response to %s: %v", clientAddr, werr)
+	}
 }
