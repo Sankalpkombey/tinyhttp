@@ -63,11 +63,15 @@ func handleConn(conn net.Conn, router *Router) {
 		req.Method, req.Path, req.Query, req.Version, req.Headers, req.Body)
 
 	resp := router.Route(req)
-	if err != nil {
-		log.Printf("Error writing response: %v", err)
-		return
-	}
 	if werr := rw.write(req, resp); werr != nil {
 		log.Printf("error writing response to %s: %v", clientAddr, werr)
+		// If nothing reached the wire yet (e.g. a handler set an invalid
+		// header), we can still send a clean 500 instead of silence.
+		if !rw.committed {
+			fallback := &Response{Status: 500, Body: []byte("Internal Server Error\n")}
+			if ferr := rw.write(req, fallback); ferr != nil {
+				log.Printf("error writing 500 to %s: %v", clientAddr, ferr)
+			}
+		}
 	}
 }
