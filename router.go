@@ -1,35 +1,69 @@
 package main
 
+import (
+	"sort"
+	"strings"
+)
+
 type Handler func(*Request) *Response
 
+// Router maps path -> method -> handler.
+// Keying by path first lets one lookup answer "does this path exist?",
+// which is what separates a 404 from a 405.
 type Router struct {
-	handlers map[string]Handler
+	routes map[string]map[string]Handler
 }
 
 func NewRouter() *Router {
-	return &Router{
-		handlers: make(map[string]Handler),
-	}
+	return &Router{routes: make(map[string]map[string]Handler)}
 }
 
 func (r *Router) Handle(method, path string, h Handler) {
-	key := method + " " + path
-	r.handlers[key] = h
+	methods, ok := r.routes[path]
+	if !ok {
+		// The inner map starts out nil; writing to a nil map panics.
+		methods = make(map[string]Handler)
+		r.routes[path] = methods
+	}
+	methods[method] = h
 }
 
 func (r *Router) Route(req *Request) *Response {
-	key := req.Method + " " + req.Path
-
-	if handler, ok := r.handlers[key]; ok {
-		return handler(req)
+	methods, ok := r.routes[req.Path]
+	if !ok {
+		return &Response{Status: 404, Body: []byte("Not Found\n")}
 	}
 
-	if req.Method == "HEAD" {
-		key = "GET " + req.Path
+	if h, ok := methods[req.Method]; ok {
+		return h(req)
+	}
 
-		if handler, ok := r.handlers[key]; ok {
-			return handler(req)
+	// HEAD reuses the GET handler; responseWriter drops the body for HEAD.
+	if req.Method == "HEAD" {
+		if h, ok := methods["GET"]; ok {
+			return h(req)
 		}
 	}
-	return &Response{Status: 404, Body: []byte("Not Found\n")}
+
+	return &Response{
+		Status:  405,
+		Headers: map[string]string{"Allow": allowedMethods(methods)},
+		Body:    []byte("Method Not Allowed\n"),
+	}
+}
+
+// allowedMethods builds the Allow header value: registered methods,
+// plus HEAD whenever GET exists, sorted and comma-separated.
+func allowedMethods(methods map[string]Handler) string {
+	list := make([]string, 0, len(methods)+1)
+	for m := range methods {
+		list = append(list, m)
+	}
+	if _, hasGet := methods["GET"]; hasGet {
+		if _, hasHead := methods["HEAD"]; !hasHead {
+			list = append(list, "HEAD")
+		}
+	}
+	sort.Strings(list) // map iteration order is random; sort for a stable header
+	return strings.Join(list, ", ")
 }
