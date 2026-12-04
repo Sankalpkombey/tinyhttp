@@ -135,7 +135,7 @@ func parseRequest(r *bufio.Reader, w io.Writer) (*Request, error) {
 			if name == "host" || name == "content-length" {
 				return nil, &parseError{Status: 400, Message: "duplicate header: " + name}
 			}
-			req.Headers[name] = old + " ,  " + value
+			req.Headers[name] = old + ", " + value
 		} else {
 			req.Headers[name] = value
 		}
