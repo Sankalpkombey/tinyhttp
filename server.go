@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func serve(listener net.Listener) {
+func serve(listener net.Listener, router *Router) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -27,11 +27,11 @@ func serve(listener net.Listener) {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		go handleConn(conn)
+		go handleConn(conn, router)
 	}
 }
 
-func handleConn(conn net.Conn) {
+func handleConn(conn net.Conn, router *Router) {
 	defer conn.Close()
 
 	clientAddr := conn.RemoteAddr().String()
@@ -62,7 +62,11 @@ func handleConn(conn net.Conn) {
 	log.Printf("parsed request: method=%s path=%s query=%s version=%s headers=%v body=%q",
 		req.Method, req.Path, req.Query, req.Version, req.Headers, req.Body)
 
-	resp := &Response{Status: 200, Body: []byte("Hello from tinyHTTP\n")}
+	resp := router.Route(req)
+	if err != nil {
+		log.Printf("Error writing response: %v", err)
+		return
+	}
 	if werr := rw.write(req, resp); werr != nil {
 		log.Printf("error writing response to %s: %v", clientAddr, werr)
 	}
