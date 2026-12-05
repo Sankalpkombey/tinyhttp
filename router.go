@@ -11,7 +11,8 @@ type Handler func(*Request) *Response
 // Keying by path first lets one lookup answer "does this path exist?",
 // which is what separates a 404 from a 405.
 type Router struct {
-	routes map[string]map[string]Handler
+	routes   map[string]map[string]Handler
+	fallback Handler // optional fallback for unregistered paths
 }
 
 func NewRouter() *Router {
@@ -31,6 +32,9 @@ func (r *Router) Handle(method, path string, h Handler) {
 func (r *Router) Route(req *Request) *Response {
 	methods, ok := r.routes[req.Path]
 	if !ok {
+		if r.fallback != nil {
+			return r.fallback(req)
+		}
 		return &Response{Status: 404, Body: []byte("Not Found\n")}
 	}
 
@@ -50,6 +54,10 @@ func (r *Router) Route(req *Request) *Response {
 		Headers: map[string]string{"Allow": allowedMethods(methods)},
 		Body:    []byte("Method Not Allowed\n"),
 	}
+}
+
+func (r *Router) SetFallback(h Handler) {
+	r.fallback = h
 }
 
 // allowedMethods builds the Allow header value: registered methods,
