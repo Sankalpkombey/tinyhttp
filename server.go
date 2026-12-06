@@ -7,13 +7,16 @@ import (
 	"log"
 	"net"
 	"strings"
+	"syscall"
 	"time"
 )
 
-const (
-	idleTimeout  = 5 * time.Second
-	readTimeout  = 10 * time.Second
-	writeTimeout = 10 * time.Second 
+// Timeouts are vars, not consts, so tests can shorten them before starting
+// a server. Set them only before any connection goroutine starts.
+var (
+	idleTimeout  = 5 * time.Second  // max wait for the first byte of the next request
+	readTimeout  = 10 * time.Second // max time to read one whole request
+	writeTimeout = 10 * time.Second // max time to write one response
 )
 
 func serve(listener net.Listener, router *Router) {
@@ -56,11 +59,17 @@ func handleConn(conn net.Conn, router *Router) {
 		// Idle phase: wait for the first byte of the next request.
 		conn.SetReadDeadline(time.Now().Add(idleTimeout))
 		if _, err := reader.Peek(1); err != nil {
+			if !isQuietErr(err) {
+				log.Printf("error waiting for request from %s: %v", clientAddr, err)
+			}
 			return
 		}
 
-		// Request phase: a byte arrived, allow time for the whole request.
+		// Request phase: a byte arrived. The write deadline also covers the
+		// interim "100 Continue" that parseRequest may write.
 		conn.SetReadDeadline(time.Now().Add(readTimeout))
+		conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+
 		req, err := parseRequest(reader, conn)
 		if err != nil {
 			var pe *parseError
@@ -72,45 +81,72 @@ func handleConn(conn net.Conn, router *Router) {
 					Headers: map[string]string{"Connection": "close"},
 					Body:    []byte(pe.Message + "\n"),
 				}
-				conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-				if werr := rw.write(nil, resp); werr != nil {
+				if werr := rw.write(nil, resp); werr != nil && !isQuietErr(werr) {
 					log.Printf("error writing response to %s: %v", clientAddr, werr)
 				}
 				return
 			}
-			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			if !isQuietErr(err) {
 				log.Printf("error reading from %s: %v", clientAddr, err)
 			}
 			return // aborted request: close without replying
 		}
 		log.Printf("%s %s %s", req.Method, req.Path, req.Version)
 
-		resp := router.Route(req)
-		closeAfter := shouldClose(req)
-		setConnectionHeader(resp, req, closeAfter)
+		if closeConn := serveRequest(rw, req, router, conn, clientAddr); closeConn {
+			return
+		}
+	}
+}
 
-		conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-		if werr := rw.write(req, resp); werr != nil {
-			log.Printf("error writing response to %s: %v", clientAddr, werr)
-			// Nothing reached the wire yet (e.g. an invalid header): a clean
-			// 500 is still possible.
+// serveRequest runs the handler and writes its response. It is a separate
+// function so its deferred recover runs once per request, not once per
+// connection. It reports whether the connection must be closed.
+func serveRequest(rw *responseWriter, req *Request, router *Router, conn net.Conn, clientAddr string) (closeConn bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("panic serving %s %s for %s: %v", req.Method, req.Path, clientAddr, v)
+			closeConn = true // named result: the caller sees true even after a panic
 			if !rw.committed {
-				fallback := &Response{
+				resp := &Response{
 					Status:  500,
 					Headers: map[string]string{"Connection": "close"},
 					Body:    []byte("Internal Server Error\n"),
 				}
-				if ferr := rw.write(req, fallback); ferr != nil {
-					log.Printf("error writing 500 to %s: %v", clientAddr, ferr)
+				if werr := rw.write(req, resp); werr != nil && !isQuietErr(werr) {
+					log.Printf("error writing 500 to %s: %v", clientAddr, werr)
 				}
 			}
-			return // after any write error the framing can't be trusted
+			// Already committed: a second status line would corrupt the
+			// stream, so just close.
 		}
+	}()
 
-		if closeAfter {
-			return
+	resp := router.Route(req)
+	closeAfter := shouldClose(req)
+	setConnectionHeader(resp, req, closeAfter)
+
+	// Fresh write deadline: handler time must not eat into the write budget.
+	conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+	if werr := rw.write(req, resp); werr != nil {
+		if !isQuietErr(werr) {
+			log.Printf("error writing response to %s: %v", clientAddr, werr)
 		}
+		// Nothing reached the wire yet (e.g. an invalid header): a clean
+		// 500 is still possible.
+		if !rw.committed {
+			fallback := &Response{
+				Status:  500,
+				Headers: map[string]string{"Connection": "close"},
+				Body:    []byte("Internal Server Error\n"),
+			}
+			if ferr := rw.write(req, fallback); ferr != nil && !isQuietErr(ferr) {
+				log.Printf("error writing 500 to %s: %v", clientAddr, ferr)
+			}
+		}
+		return true // after any write error the framing can't be trusted
 	}
+	return closeAfter
 }
 
 // setConnectionHeader tells the client whether this connection stays open.
@@ -144,4 +180,18 @@ func shouldClose(req *Request) bool {
 		return !hasKeepAlive
 	}
 	return false
+}
+
+// isQuietErr reports errors that just mean "the client went away": these
+// end the connection without being logged as server problems.
+func isQuietErr(err error) bool {
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) || // peer reset the connection
+		errors.Is(err, syscall.EPIPE) { // wrote to a connection the peer closed
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
