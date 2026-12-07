@@ -28,6 +28,7 @@ func (e *parseError) Error() string {
 }
 
 const (
+	readBufferSize = 8192
 	maxHeaderCount = 100
 	maxHeaderBytes = 16 * 1024
 	maxBodyBytes   = 1 << 20
