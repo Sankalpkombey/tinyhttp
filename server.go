@@ -49,7 +49,7 @@ func handleConn(conn net.Conn, router *Router) {
 
 	// One reader and one writer for the whole connection: bytes of a
 	// pipelined request may already sit in their buffers.
-	reader := bufio.NewReaderSize(conn, 8192)
+	reader := bufio.NewReaderSize(conn, readBufferSize)
 	bw := bufio.NewWriter(conn)
 
 	for {
